@@ -1,0 +1,77 @@
+package diff
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/Kut1nashi/mcp-vcr/internal/tape"
+)
+
+func TestCompareBreakingAndNonBreaking(t *testing.T) {
+	latOld := 10.0
+	latNew := 50.0
+
+	oldRecs := []tape.Record{
+		{
+			Seq:     1,
+			Dir:     tape.DirClientToServer,
+			Method:  "tools/list",
+			ID:      json.RawMessage(`1`),
+			Message: json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`),
+		},
+		{
+			Seq:       2,
+			Dir:       tape.DirServerToClient,
+			Method:    "tools/list",
+			ID:        json.RawMessage(`1`),
+			LatencyMS: &latOld,
+			Bytes:     200,
+			Message: json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"tools":[
+				{"name":"search","description":"old","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}},
+				{"name":"delete_item","description":"del","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}
+			]}}`),
+		},
+	}
+
+	newRecs := []tape.Record{
+		{
+			Seq:     1,
+			Dir:     tape.DirClientToServer,
+			Method:  "tools/list",
+			ID:      json.RawMessage(`1`),
+			Message: json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`),
+		},
+		{
+			Seq:       2,
+			Dir:       tape.DirServerToClient,
+			Method:    "tools/list",
+			ID:        json.RawMessage(`1`),
+			LatencyMS: &latNew,
+			Bytes:     500,
+			Message: json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"tools":[
+				{"name":"search","description":"new","inputSchema":{"type":"object","properties":{"query":{"type":"integer"},"region":{"type":"string"},"limit":{"type":"integer"}},"required":["query","region"]}},
+				{"name":"summarize","description":"sum","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}
+			]}}`),
+		},
+	}
+
+	rep := Compare(oldRecs, newRecs)
+	if rep.BreakingCount != 3 {
+		t.Fatalf("expected 3 breaking changes (removed tool, new required field, type change), got %d: %+v", rep.BreakingCount, rep.SchemaChanges)
+	}
+	if rep.NonBreakCount != 3 {
+		t.Fatalf("expected 3 non-breaking changes (added tool, desc update, optional param), got %d: %+v", rep.NonBreakCount, rep.SchemaChanges)
+	}
+
+	if len(rep.CallDeltas) != 1 || !rep.CallDeltas[0].LatencyRegressed || !rep.CallDeltas[0].PayloadBloated {
+		t.Fatalf("expected latency regression and payload bloat flags, got %+v", rep.CallDeltas)
+	}
+
+	for _, fmtName := range []string{"text", "json", "markdown"} {
+		out, err := rep.Format(fmtName)
+		if err != nil || strings.TrimSpace(out) == "" {
+			t.Fatalf("format %s failed: err=%v len=%d", fmtName, err, len(out))
+		}
+	}
+}

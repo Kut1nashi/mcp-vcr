@@ -2,12 +2,14 @@ package tape
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -146,6 +148,10 @@ func ReadAll(path string) ([]Record, error) {
 	for scanner.Scan() {
 		lineNo++
 		line := scanner.Bytes()
+		if lineNo == 1 {
+			line = bytes.TrimPrefix(line, []byte{0xEF, 0xBB, 0xBF})
+		}
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
@@ -161,6 +167,24 @@ func ReadAll(path string) ([]Record, error) {
 	return records, nil
 }
 
+// SafeJSON ensures raw is valid JSON for JSONL persistence.
+// If raw is malformed JSON, it wraps the raw payload in a valid JSON envelope.
+func SafeJSON(raw []byte) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && json.Valid(trimmed) {
+		cp := make([]byte, len(trimmed))
+		copy(cp, trimmed)
+		return json.RawMessage(cp)
+	}
+	wrapped, err := json.Marshal(map[string]any{
+		"_mcp_vcr_raw": string(raw),
+	})
+	if err != nil {
+		return json.RawMessage(`{"_mcp_vcr_raw":""}`)
+	}
+	return json.RawMessage(wrapped)
+}
+
 // TruncateBody limits a JSON message payload when maxBody > 0.
 // When truncated, it replaces the payload with a valid JSON object summarizing the truncation.
 func TruncateBody(raw json.RawMessage, maxBody int) (json.RawMessage, bool) {
@@ -171,7 +195,10 @@ func TruncateBody(raw json.RawMessage, maxBody int) (json.RawMessage, bool) {
 	if previewLen > len(raw) {
 		previewLen = len(raw)
 	}
-	// Avoid cutting in the middle of a multi-byte UTF-8 sequence where possible.
+	// Avoid cutting in the middle of a multi-byte UTF-8 sequence.
+	for previewLen > 0 && !utf8.Valid(raw[:previewLen]) && maxBody-previewLen < utf8.UTFMax {
+		previewLen--
+	}
 	placeholder := map[string]any{
 		"_mcp_vcr_truncated": true,
 		"original_bytes":     len(raw),

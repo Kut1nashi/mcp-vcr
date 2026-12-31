@@ -50,6 +50,17 @@ type pendingRequest struct {
 	Start  time.Time
 }
 
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 // Run starts the target MCP server, transparently proxies stdio JSON-RPC frames,
 // and records structured metadata + payloads to the configured JSONL tape.
 func Run(opts Options) (*Summary, error) {
@@ -92,11 +103,13 @@ func Run(opts Options) (*Summary, error) {
 		return nil, fmt.Errorf("start mcp server: %w", err)
 	}
 
+	stderrW := &syncWriter{w: opts.Stderr}
+
 	logStderr := func(format string, args ...any) {
 		if opts.Quiet {
 			return
 		}
-		_, _ = fmt.Fprintf(opts.Stderr, "[mcp-vcr] "+format+"\n", args...)
+		_, _ = fmt.Fprintf(stderrW, "[mcp-vcr] "+format+"\n", args...)
 	}
 
 	logStderr("recording to %s", opts.TapePath)
@@ -114,7 +127,7 @@ func Run(opts Options) (*Summary, error) {
 	stderrDone := make(chan struct{})
 	go func() {
 		defer close(stderrDone)
-		_, _ = io.Copy(opts.Stderr, child.Stderr)
+		_, _ = io.Copy(stderrW, child.Stderr)
 	}()
 
 	// Proxy c2s (client stdin -> server stdin).
@@ -211,11 +224,15 @@ func Run(opts Options) (*Summary, error) {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
-	// Wait for client stdin to close (or c2s error) or an OS interrupt signal.
-	var c2sErr error
+	// Wait for client stdin to close, server stdout to close early, or an OS interrupt signal.
+	var c2sErr, s2cErr error
 	interrupted := false
+	s2cFinished := false
 	select {
 	case c2sErr = <-c2sDone:
+	case s2cErr = <-s2cDone:
+		s2cFinished = true
+		_ = child.Stdin.Close()
 	case sig := <-sigCh:
 		interrupted = true
 		logStderr("received signal %v, flushing tape and stopping server tree", sig)
@@ -224,20 +241,21 @@ func Run(opts Options) (*Summary, error) {
 	}
 
 	// Give server a grace period to flush final responses after stdin closes.
-	var s2cErr error
-	if interrupted {
-		s2cErr = <-s2cDone
-		if s2cErr != nil {
-			s2cErr = nil
-		}
-	} else {
-		timer := time.NewTimer(opts.ShutdownGrace)
-		select {
-		case s2cErr = <-s2cDone:
-			timer.Stop()
-		case <-timer.C:
-			_ = child.KillTree()
+	if !s2cFinished {
+		if interrupted {
 			s2cErr = <-s2cDone
+			if s2cErr != nil {
+				s2cErr = nil
+			}
+		} else {
+			timer := time.NewTimer(opts.ShutdownGrace)
+			select {
+			case s2cErr = <-s2cDone:
+				timer.Stop()
+			case <-timer.C:
+				_ = child.KillTree()
+				s2cErr = <-s2cDone
+			}
 		}
 	}
 
@@ -245,6 +263,20 @@ func Run(opts Options) (*Summary, error) {
 	_ = child.KillTree()
 	_ = child.Wait()
 	<-stderrDone
+
+	// If server exited before stdin closed, allow a brief window for an already-completed c2s goroutine
+	// to finish flushing its final record before closing the tape writer (without hanging on open stdin).
+	if s2cFinished {
+		drainTimer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case err := <-c2sDone:
+			drainTimer.Stop()
+			if c2sErr == nil && err != nil {
+				c2sErr = err
+			}
+		case <-drainTimer.C:
+		}
+	}
 
 	tapeErr := tw.Close()
 
@@ -297,6 +329,7 @@ func buildRecord(
 	if redactor != nil {
 		msg, redacted, redactions = redactor.RedactJSON(msg)
 	}
+	msg = tape.SafeJSON(msg)
 	if maxBody > 0 {
 		msg, truncated = tape.TruncateBody(msg, maxBody)
 	}

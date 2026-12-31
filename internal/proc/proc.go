@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 )
 
 // Options configures child process execution.
@@ -16,11 +17,12 @@ type Options struct {
 
 // Process wraps a running MCP server subprocess with process-tree cleanup support.
 type Process struct {
-	Cmd    *exec.Cmd
-	Stdin  io.WriteCloser
-	Stdout io.ReadCloser
-	Stderr io.ReadCloser
-	closer func() error
+	Cmd     *exec.Cmd
+	Stdin   io.WriteCloser
+	Stdout  io.ReadCloser
+	Stderr  io.ReadCloser
+	closeMu sync.Mutex
+	closer  func() error
 }
 
 // Start launches the configured command and attaches OS-specific process-tree management
@@ -86,13 +88,19 @@ func Start(opts Options) (*Process, error) {
 }
 
 // KillTree terminates the child process and all descendants spawned by it.
+// Safe for concurrent and repeated calls.
 func (p *Process) KillTree() error {
-	if p == nil || p.closer == nil {
+	if p == nil {
 		return nil
 	}
-	err := p.closer()
+	p.closeMu.Lock()
+	fn := p.closer
 	p.closer = nil
-	return err
+	p.closeMu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
 }
 
 // Wait waits for the direct child process to exit and releases tree resources.

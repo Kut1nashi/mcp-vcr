@@ -82,7 +82,7 @@ func Run(opts Options) (*Report, error) {
 			c2sMessages = append(c2sMessages, rec)
 		case tape.DirServerToClient:
 			meta := protocol.ParseMeta(rec.Message)
-			if meta.HasID {
+			if meta.IsResponse && meta.HasID {
 				expectedByID[meta.IDKey] = rec
 			}
 		}
@@ -163,6 +163,19 @@ func Run(opts Options) (*Report, error) {
 	bufferedByID := make(map[string]frameEvent)
 
 	for _, req := range c2sMessages {
+		if req.Truncated {
+			report.Findings = append(report.Findings, Finding{
+				Kind:    "truncated_request",
+				Method:  req.Method,
+				Tool:    req.Tool,
+				ID:      string(req.ID),
+				Message: "recorded request was truncated by --max-body and cannot be replayed accurately",
+			})
+			report.FailedCount++
+			report.HasRegression = true
+			continue
+		}
+
 		meta := protocol.ParseMeta(req.Message)
 		framing := protocol.Format(req.Framing)
 		if framing == "" {
@@ -230,25 +243,27 @@ func Run(opts Options) (*Report, error) {
 						break waitLoop
 					}
 					respMeta := protocol.ParseMeta(got.frame.Payload)
-					if respMeta.HasID && respMeta.IDKey == meta.IDKey {
+					if respMeta.IsResponse && respMeta.HasID && respMeta.IDKey == meta.IDKey {
 						timer.Stop()
 						ev = got
 						ok = true
 						break waitLoop
 					}
-					// Record unsolicited server notifications or out-of-order responses.
-					if outWriter != nil && respMeta.IsNotification {
+					// Record unsolicited server notifications or server-to-client requests,
+					// and buffer out-of-order responses for later requests.
+					if respMeta.IsResponse && respMeta.HasID {
+						bufferedByID[respMeta.IDKey] = got
+					} else if outWriter != nil {
 						outWriter.Write(tape.Record{
 							Seq:     seq.Add(1),
 							TS:      got.ts.UTC(),
 							Dir:     tape.DirServerToClient,
 							Framing: string(got.frame.Format),
+							ID:      respMeta.ID,
 							Method:  respMeta.Method,
 							Bytes:   len(got.frame.Payload),
-							Message: got.frame.Payload,
+							Message: tape.SafeJSON(got.frame.Payload),
 						})
-					} else if respMeta.HasID {
-						bufferedByID[respMeta.IDKey] = got
 					}
 				case <-timer.C:
 					report.Findings = append(report.Findings, Finding{
@@ -290,6 +305,18 @@ func Run(opts Options) (*Report, error) {
 		exp, hasExpected := expectedByID[meta.IDKey]
 		if !hasExpected {
 			report.PassedCount++
+			continue
+		}
+		if exp.Truncated {
+			report.Findings = append(report.Findings, Finding{
+				Kind:    "truncated_baseline",
+				Method:  meta.Method,
+				Tool:    meta.Tool,
+				ID:      string(meta.ID),
+				Message: "baseline response was truncated by --max-body and cannot be compared reliably",
+			})
+			report.FailedCount++
+			report.HasRegression = true
 			continue
 		}
 
@@ -364,8 +391,22 @@ func compareResponse(method, tool, id string, expectedRaw, actualRaw json.RawMes
 		})
 		return findings
 	}
+	if expHasErr && actHasErr {
+		var expErrObj, actErrObj struct {
+			Code int `json:"code"`
+		}
+		if json.Unmarshal(expEnv.Error, &expErrObj) == nil && json.Unmarshal(actEnv.Error, &actErrObj) == nil && expErrObj.Code != actErrObj.Code {
+			findings = append(findings, Finding{
+				Kind:    "error_code_change",
+				Method:  method,
+				Tool:    tool,
+				ID:      id,
+				Message: fmt.Sprintf("JSON-RPC error code changed (%d -> %d)", expErrObj.Code, actErrObj.Code),
+			})
+		}
+	}
 
-	// Special semantic assertions for tools/list.
+	// Special semantic assertions for tools/list, resources/list, and prompts/list.
 	if method == "tools/list" && len(expEnv.Result) > 0 && len(actEnv.Result) > 0 {
 		var expList, actList struct {
 			Tools []diff.ToolDef `json:"tools"`
@@ -381,6 +422,60 @@ func compareResponse(method, tool, id string, expectedRaw, actualRaw json.RawMes
 			}
 			changes := diff.DiffTools(expMap, actMap)
 			for _, ch := range changes {
+				if ch.Severity == diff.SeverityBreaking || strict {
+					findings = append(findings, Finding{
+						Kind:    "schema_change",
+						Method:  method,
+						Tool:    ch.Name,
+						ID:      id,
+						Message: fmt.Sprintf("[%s] %s", ch.Severity, ch.Detail),
+					})
+				}
+			}
+		}
+	}
+
+	if method == "resources/list" && len(expEnv.Result) > 0 && len(actEnv.Result) > 0 {
+		var expList, actList struct {
+			Resources []diff.ResourceDef `json:"resources"`
+		}
+		if json.Unmarshal(expEnv.Result, &expList) == nil && json.Unmarshal(actEnv.Result, &actList) == nil {
+			expMap := make(map[string]diff.ResourceDef, len(expList.Resources))
+			actMap := make(map[string]diff.ResourceDef, len(actList.Resources))
+			for _, r := range expList.Resources {
+				expMap[r.URI] = r
+			}
+			for _, r := range actList.Resources {
+				actMap[r.URI] = r
+			}
+			for _, ch := range diff.DiffResources(expMap, actMap) {
+				if ch.Severity == diff.SeverityBreaking || strict {
+					findings = append(findings, Finding{
+						Kind:    "schema_change",
+						Method:  method,
+						Tool:    ch.Name,
+						ID:      id,
+						Message: fmt.Sprintf("[%s] %s", ch.Severity, ch.Detail),
+					})
+				}
+			}
+		}
+	}
+
+	if method == "prompts/list" && len(expEnv.Result) > 0 && len(actEnv.Result) > 0 {
+		var expList, actList struct {
+			Prompts []diff.PromptDef `json:"prompts"`
+		}
+		if json.Unmarshal(expEnv.Result, &expList) == nil && json.Unmarshal(actEnv.Result, &actList) == nil {
+			expMap := make(map[string]diff.PromptDef, len(expList.Prompts))
+			actMap := make(map[string]diff.PromptDef, len(actList.Prompts))
+			for _, p := range expList.Prompts {
+				expMap[p.Name] = p
+			}
+			for _, p := range actList.Prompts {
+				actMap[p.Name] = p
+			}
+			for _, ch := range diff.DiffPrompts(expMap, actMap) {
 				if ch.Severity == diff.SeverityBreaking || strict {
 					findings = append(findings, Finding{
 						Kind:    "schema_change",
@@ -412,42 +507,51 @@ func compareResponse(method, tool, id string, expectedRaw, actualRaw json.RawMes
 		}
 	}
 
-	// Compare structural keys (after removing ignored dynamic fields).
-	var expVal, actVal any
-	if err := json.Unmarshal(expectedRaw, &expVal); err == nil {
-		if err := json.Unmarshal(actualRaw, &actVal); err == nil {
-			expClean := stripIgnoredFields(expVal, ignoreFields)
-			actClean := stripIgnoredFields(actVal, ignoreFields)
+	// Compare structural keys (after removing ignored dynamic fields), preserving integer precision.
+	expVal, err1 := decodeJSONWithNumber(expectedRaw)
+	actVal, err2 := decodeJSONWithNumber(actualRaw)
+	if err1 == nil && err2 == nil {
+		expClean := stripIgnoredFields(expVal, ignoreFields)
+		actClean := stripIgnoredFields(actVal, ignoreFields)
 
-			if method == "tools/call" || strict {
-				if strict {
-					if !reflect.DeepEqual(expClean, actClean) {
-						findings = append(findings, Finding{
-							Kind:    "content_mismatch",
-							Method:  method,
-							Tool:    tool,
-							ID:      id,
-							Message: "response payload differs from baseline (strict mode)",
-						})
-					}
-				} else {
-					expKeys := collectKeys(expClean, "")
-					actKeys := collectKeys(actClean, "")
-					if !equalStringSlices(expKeys, actKeys) {
-						findings = append(findings, Finding{
-							Kind:    "key_drift",
-							Method:  method,
-							Tool:    tool,
-							ID:      id,
-							Message: fmt.Sprintf("JSON key structure drifted (expected %v, got %v)", expKeys, actKeys),
-						})
-					}
+		if method == "tools/call" || strict {
+			if strict {
+				if !reflect.DeepEqual(expClean, actClean) {
+					findings = append(findings, Finding{
+						Kind:    "content_mismatch",
+						Method:  method,
+						Tool:    tool,
+						ID:      id,
+						Message: "response payload differs from baseline (strict mode)",
+					})
+				}
+			} else {
+				expKeys := collectKeys(expClean, "")
+				actKeys := collectKeys(actClean, "")
+				if !equalStringSlices(expKeys, actKeys) {
+					findings = append(findings, Finding{
+						Kind:    "key_drift",
+						Method:  method,
+						Tool:    tool,
+						ID:      id,
+						Message: fmt.Sprintf("JSON key structure drifted (expected %v, got %v)", expKeys, actKeys),
+					})
 				}
 			}
 		}
 	}
 
 	return findings
+}
+
+func decodeJSONWithNumber(raw json.RawMessage) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 func stripIgnoredFields(v any, ignore map[string]bool) any {

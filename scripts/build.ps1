@@ -1,37 +1,44 @@
-$ErrorActionPreference = 'Stop'
+param(
+    [string]$Version = "0.1.1",
+    [string]$OutDir = "dist"
+)
 
-$env:GOROOT = 'E:\Apps\go'
-$env:GOPATH = 'E:\Apps\go-work\gopath'
-$env:GOCACHE = 'E:\Apps\go-work\gocache'
-$env:GOMODCACHE = 'E:\Apps\go-work\gomodcache'
-$env:PATH = "E:\Apps\go\bin;$env:PATH"
+$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    New-Item -ItemType Directory -Force -Path "$root\dist" | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $root $OutDir) | Out-Null
+
+    $env:CGO_ENABLED = '0'
+    $ldflags = "-s -w -X main.version=$Version"
 
     Write-Host "Running tests..."
     go test -v -count=1 ./...
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "Building windows/amd64 release binary..."
     $env:GOOS = 'windows'
     $env:GOARCH = 'amd64'
-    go build -trimpath -ldflags="-s -w" -o "$root\dist\mcp-vcr.exe" ./cmd/mcp-vcr
+    $outExe = Join-Path (Join-Path $root $OutDir) "mcp-vcr.exe"
+    go build -trimpath "-ldflags=$ldflags" -o $outExe ./cmd/mcp-vcr
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "Verifying cross-compilation: linux/amd64..."
     $env:GOOS = 'linux'
     $env:GOARCH = 'amd64'
     go build ./...
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "Verifying cross-compilation: darwin/arm64..."
     $env:GOOS = 'darwin'
     $env:GOARCH = 'arm64'
     go build ./...
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
     Write-Host "Build completed:"
-    Get-Item "$root\dist\mcp-vcr.exe" | Select-Object FullName, Length
+    Get-Item $outExe | Select-Object FullName, Length
 }
 finally {
     Pop-Location

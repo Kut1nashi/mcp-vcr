@@ -1,5 +1,10 @@
 # mcp-vcr
 
+[![CI](https://github.com/Kut1nashi/mcp-vcr/actions/workflows/ci.yml/badge.svg)](https://github.com/Kut1nashi/mcp-vcr/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#快速安装与构建)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **面向Model Context Protocol (MCP)的零侵入stdio录制、离线确定性回放、语义级Schema契约Diff、延迟与Token开销审计、敏感信息脱敏代理。**
 
 纯Go标准库实现，零第三方依赖，跨平台支持Windows（内置Job Object子进程树回收）、Linux与macOS。
@@ -39,7 +44,7 @@
 ```
 
 ### 双帧格式与Stdout铁律
-- 自动识别并无损转发**NDJSON**（当前官方MCP stdio标准，UTF-8无BOM，严防CRLF污染）与**`Content-Length: N\r\n\r\n`**（LSP风格帧格式）。
+- 自动识别并无损转发**NDJSON**（当前官方MCP stdio标准，UTF-8无BOM，严防CRLF污染）与**`Content-Length: N\r\n\r\n`**（LSP风格帧格式，兼容`Content-Type`先于`Content-Length`的头顺序）。
 - `record`模式下`stdout`严禁输出任何非MCP协议字节，所有提示与错误均走`stderr`（支持`--quiet`完全静音）。
 
 ## 快速安装与构建
@@ -79,10 +84,11 @@ mcp-vcr record --tape session.jsonl --redact --redact-paths -- npx -y @modelcont
 mcp-vcr replay --tape session.jsonl --ignore-fields timestamp,requestId -- ./my-mcp-server
 ```
 全部通过时返回退出码`0`，检测到回归时返回退出码`1`：
-- 新增JSON-RPC错误或超时
-- `tools/list`破坏性Schema变更
+- 新增JSON-RPC错误、错误码漂移或响应超时
+- `tools/list`、`resources/list`或`prompts/list`破坏性Schema变更
 - `tools/call`的`isError`变化或JSON键结构漂移
-- 开启`--strict`后的完整内容不一致
+- 磁带被`--max-body`截断导致无法可靠回放/比对
+- 开启`--strict`后的完整内容不一致（保留64位整数精度）
 
 ### 3.语义级Diff
 ```bash

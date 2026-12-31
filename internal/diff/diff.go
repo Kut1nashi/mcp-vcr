@@ -446,6 +446,26 @@ func DiffPrompts(oldPrompts, newPrompts map[string]PromptDef) []SchemaChange {
 		for _, a := range op.Arguments {
 			oldArgs[a.Name] = a
 		}
+		newArgs := make(map[string]PromptArgDef)
+		for _, a := range np.Arguments {
+			newArgs[a.Name] = a
+		}
+		oldArgNames := make([]string, 0, len(oldArgs))
+		for k := range oldArgs {
+			oldArgNames = append(oldArgNames, k)
+		}
+		sort.Strings(oldArgNames)
+		for _, argName := range oldArgNames {
+			if _, exists := newArgs[argName]; !exists {
+				changes = append(changes, SchemaChange{
+					Severity: SeverityBreaking,
+					Category: "prompt",
+					Name:     name,
+					Field:    "arguments." + argName,
+					Detail:   fmt.Sprintf("argument %q removed", argName),
+				})
+			}
+		}
 		for _, a := range np.Arguments {
 			oa, exists := oldArgs[a.Name]
 			if !exists {
@@ -583,7 +603,8 @@ func (r *Report) formatMarkdown() string {
 		b.WriteString("## Schema Changes\n\n")
 		b.WriteString("| Severity | Category | Target | Detail |\n| --- | --- | --- | --- |\n")
 		for _, ch := range r.SchemaChanges {
-			fmt.Fprintf(&b, "| %s | %s | `%s` | %s |\n", ch.Severity, ch.Category, ch.Name, ch.Detail)
+			fmt.Fprintf(&b, "| %s | %s | `%s` | %s |\n",
+				ch.Severity, ch.Category, escapeMDCell(ch.Name), escapeMDCell(ch.Detail))
 		}
 		b.WriteByte('\n')
 	}
@@ -610,6 +631,13 @@ func (r *Report) formatMarkdown() string {
 		}
 	}
 	return b.String()
+}
+
+func escapeMDCell(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", `\|`)
+	return s
 }
 
 func toStringSet(v any) map[string]bool {

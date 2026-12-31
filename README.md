@@ -1,5 +1,10 @@
 # mcp-vcr
 
+[![CI](https://github.com/Kut1nashi/mcp-vcr/actions/workflows/ci.yml/badge.svg)](https://github.com/Kut1nashi/mcp-vcr/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#installation--build)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Zero-intrusion stdio record, deterministic offline replay, semantic schema diff, latency/token audit, and secret-redacting proxy for Model Context Protocol (MCP) servers.**
 
 Pure Go standard library. Zero third-party dependencies. First-class support for Windows (Job Object process-tree cleanup), Linux, and macOS.
@@ -41,7 +46,7 @@ Tools like [MCP Inspector](https://github.com/modelcontextprotocol/inspector) ex
 
 ### Wire Framing Support
 - **NDJSON** (newline-delimited JSON, current official MCP stdio transport, UTF-8 without BOM, CRLF-safe).
-- **`Content-Length: N\r\n\r\n`** (LSP-style framing for legacy/compatible servers).
+- **`Content-Length: N\r\n\r\n`** (LSP-style framing for legacy/compatible servers, including `Content-Type` headers appearing before `Content-Length`).
 
 **Stdout invariant:** In `record` mode, `stdout` strictly carries raw MCP protocol bytes. All diagnostics and errors go to `stderr` (or are suppressed with `--quiet`).
 
@@ -88,10 +93,11 @@ Flags:
 mcp-vcr replay --tape session.jsonl --ignore-fields timestamp,requestId -- ./my-mcp-server
 ```
 Returns exit code `0` when all assertions pass, and exit code `1` on:
-- New JSON-RPC errors or timeouts
-- `tools/list` breaking schema changes
+- New JSON-RPC errors, error code changes, or timeouts
+- `tools/list`, `resources/list`, or `prompts/list` breaking schema changes
 - `tools/call` `isError` changes or JSON structural key drift
-- Any content mismatch when `--strict` is enabled
+- Truncated tape records (`--max-body`) that cannot be reliably replayed or compared
+- Any content mismatch when `--strict` is enabled (preserving 64-bit integer precision)
 
 Additional flags: `--timeout 10s`, `--out replay.jsonl`, `--report-json`, `--quiet`.
 
@@ -100,7 +106,7 @@ Additional flags: `--timeout 10s`, `--out replay.jsonl`, `--report-json`, `--qui
 mcp-vcr diff old.jsonl new.jsonl --format markdown --fail-on-breaking
 ```
 Detects:
-- **BREAKING**: removed tool/resource/prompt, newly required fields/arguments, removed tool parameters, changed parameter types, changed resource `mimeType`.
+- **BREAKING**: removed tool/resource/prompt, newly required fields/arguments, removed tool parameters or prompt arguments, changed parameter types, changed resource `mimeType`.
 - **NON-BREAKING**: added tools/resources/prompts, optional parameters, description updates.
 - **Performance & payload bloat**: highlights methods/tools with significant latency regression (`>25%` and `>10ms`) or payload bloat (`>25%` and `>64 bytes`).
 

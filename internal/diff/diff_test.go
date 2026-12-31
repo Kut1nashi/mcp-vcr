@@ -75,3 +75,44 @@ func TestCompareBreakingAndNonBreaking(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffPromptsRemovedArgumentAndMarkdownEscape(t *testing.T) {
+	oldPrompts := map[string]PromptDef{
+		"review": {
+			Name: "review",
+			Arguments: []PromptArgDef{
+				{Name: "diff", Required: true},
+				{Name: "style", Required: false},
+			},
+		},
+	}
+	newPrompts := map[string]PromptDef{
+		"review": {
+			Name: "review",
+			Arguments: []PromptArgDef{
+				{Name: "diff", Required: true},
+			},
+		},
+	}
+
+	changes := DiffPrompts(oldPrompts, newPrompts)
+	if len(changes) != 1 || changes[0].Severity != SeverityBreaking || changes[0].Field != "arguments.style" {
+		t.Fatalf("expected BREAKING removal of prompt arg 'style', got %+v", changes)
+	}
+
+	rep := &Report{
+		OldTape:       "a.jsonl",
+		NewTape:       "b.jsonl",
+		BreakingCount: 1,
+		SchemaChanges: []SchemaChange{
+			{Severity: SeverityBreaking, Category: "tool", Name: "calc", Detail: "a | b\nnext"},
+		},
+	}
+	md, err := rep.Format("markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md, `a \| b next`) {
+		t.Fatalf("markdown table cell did not escape pipe/newline: %s", md)
+	}
+}

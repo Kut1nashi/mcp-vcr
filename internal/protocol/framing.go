@@ -53,9 +53,9 @@ func (r *Reader) ReadFrame() (*Frame, error) {
 			return nil, err
 		}
 
-		// Handle Content-Length header framing (case-insensitive per HTTP/LSP conventions).
+		// Handle Content-Length / LSP header framing (case-insensitive per HTTP/LSP conventions).
 		trimmed := trimLineEnding(line)
-		if isContentLengthHeader(trimmed) {
+		if isContentLengthHeader(trimmed) || isContentTypeHeader(trimmed) {
 			return r.readContentLengthFrame(line, trimmed)
 		}
 
@@ -89,9 +89,15 @@ func (r *Reader) readContentLengthFrame(firstLine, firstTrimmed []byte) (*Frame,
 	var rawBuf bytes.Buffer
 	rawBuf.Write(firstLine)
 
-	contentLen, err := parseContentLength(string(firstTrimmed))
-	if err != nil {
-		return nil, err
+	var contentLen int
+	hasContentLength := false
+	if isContentLengthHeader(firstTrimmed) {
+		n, err := parseContentLength(string(firstTrimmed))
+		if err != nil {
+			return nil, err
+		}
+		contentLen = n
+		hasContentLength = true
 	}
 
 	// Read remaining headers until the blank separator line (\r\n or \n).
@@ -116,9 +122,13 @@ func (r *Reader) readContentLengthFrame(firstLine, firstTrimmed []byte) (*Frame,
 				return nil, err
 			}
 			contentLen = n
+			hasContentLength = true
 		}
 	}
 
+	if !hasContentLength {
+		return nil, fmt.Errorf("missing Content-Length header in framed message")
+	}
 	if contentLen < 0 {
 		return nil, fmt.Errorf("invalid negative Content-Length: %d", contentLen)
 	}
@@ -175,6 +185,13 @@ func isContentLengthHeader(line []byte) bool {
 		return false
 	}
 	return strings.EqualFold(string(line[:len("content-length:")]), "content-length:")
+}
+
+func isContentTypeHeader(line []byte) bool {
+	if len(line) < len("content-type:") {
+		return false
+	}
+	return strings.EqualFold(string(line[:len("content-type:")]), "content-type:")
 }
 
 func parseContentLength(line string) (int, error) {

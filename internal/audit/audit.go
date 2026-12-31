@@ -137,13 +137,16 @@ func AuditFiles(paths []string) (*Report, error) {
 				if key == "" && meta.HasID {
 					key = reqKey[meta.IDKey]
 				}
+				isErr := rec.IsError || meta.HasError
+				if isErr {
+					rep.TotalErrors++
+				}
 				if key != "" {
 					b := getBucket(key)
 					b.calls++
 					b.respBytes += rec.Bytes
-					if rec.IsError || meta.HasError {
+					if isErr {
 						b.errors++
-						rep.TotalErrors++
 					}
 					if rec.LatencyMS != nil {
 						b.latencies = append(b.latencies, *rec.LatencyMS)
@@ -270,13 +273,20 @@ func (r *Report) formatMarkdown() string {
 		b.WriteString("| --- | ---: | --- | --- | ---: | --- |\n")
 		for _, a := range r.SecretAlerts {
 			fmt.Fprintf(&b, "| `%s` | %d | %s | `%s` | %d | `%s` |\n",
-				a.File, a.Seq, a.Dir, a.Rule, a.Count, a.Sample)
+				escapeMDCell(a.File), a.Seq, a.Dir, a.Rule, a.Count, escapeMDCell(a.Sample))
 		}
 	} else {
 		b.WriteString("## Secret Scan Alerts\n\nNone detected.\n")
 	}
 
 	return b.String()
+}
+
+func escapeMDCell(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", `\|`)
+	return s
 }
 
 func estimateTokens(byteCount int) int {

@@ -74,3 +74,31 @@ func TestAuditPercentilesTokensAndSecrets(t *testing.T) {
 		t.Fatalf("expected 1 OPENAI_KEY alert, got %+v", rep.SecretAlerts)
 	}
 }
+
+func TestAuditCountsUnmatchedServerError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "parse_err.jsonl")
+
+	w, err := tape.NewWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write(tape.Record{
+		Seq:     1,
+		Dir:     tape.DirServerToClient,
+		Bytes:   70,
+		IsError: true,
+		Message: json.RawMessage(`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`),
+	})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := AuditFiles([]string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TotalErrors != 1 {
+		t.Fatalf("expected TotalErrors=1 for unmatched server parse error, got %d", rep.TotalErrors)
+	}
+}

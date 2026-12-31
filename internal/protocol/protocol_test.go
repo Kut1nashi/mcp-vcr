@@ -97,3 +97,31 @@ func TestWriteFrameNDJSONNoCRLF(t *testing.T) {
 		t.Fatalf("unexpected output: %q", buf.String())
 	}
 }
+
+func TestReaderContentTypeBeforeContentLength(t *testing.T) {
+	payload := `{"jsonrpc":"2.0","id":7,"method":"ping"}`
+	wire := "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n" +
+		"Content-Length: 40\r\n\r\n" +
+		payload
+
+	r := NewReader(strings.NewReader(wire))
+	f, err := r.ReadFrame()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if f.Format != FormatContentLength {
+		t.Fatalf("expected content-length format, got %s", f.Format)
+	}
+	if string(f.Payload) != payload {
+		t.Fatalf("payload mismatch: got %q, want %q", string(f.Payload), payload)
+	}
+	if string(f.Raw) != wire {
+		t.Fatalf("raw wire bytes altered")
+	}
+
+	// Missing Content-Length after Content-Type must error clearly.
+	badWire := "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{}"
+	if _, err := NewReader(strings.NewReader(badWire)).ReadFrame(); err == nil {
+		t.Fatalf("expected error when Content-Length header is missing")
+	}
+}

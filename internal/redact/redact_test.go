@@ -79,3 +79,16 @@ func TestScanDoesNotMutate(t *testing.T) {
 		t.Fatalf("expected masked sample, got %q", findings[0].Sample)
 	}
 }
+
+func TestRedactJSONPreserves64BitIntegers(t *testing.T) {
+	engine := NewEngine(false)
+	raw := json.RawMessage(`{"id":9007199254740993,"token":"sk-proj-1234567890abcdefghijklmnop"}`)
+
+	out, changed, _ := engine.RedactJSON(raw)
+	if !changed {
+		t.Fatalf("expected redaction")
+	}
+	if !strings.Contains(string(out), `"id":9007199254740993`) {
+		t.Fatalf("64-bit integer lost precision during redaction: %s", string(out))
+	}
+}

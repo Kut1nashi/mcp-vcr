@@ -27,6 +27,13 @@ func RunFakeMCPServer(mode string) error {
 	if mode == "" {
 		mode = "normal"
 	}
+	if mode == "exit_early" {
+		return fmt.Errorf("simulated immediate startup crash")
+	}
+	if mode == "sleep_grandchild" {
+		time.Sleep(60 * time.Second)
+		return nil
+	}
 
 	if mode == "grandchild" {
 		if err := spawnGrandchild(os.Getenv("FAKE_MCP_PID_FILE")); err != nil {
@@ -269,7 +276,10 @@ func buildToolsList(mode string) []map[string]any {
 
 func spawnGrandchild(pidFile string) error {
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
+	if os.Getenv("MCP_VCR_TEST_HELPER") == "1" {
+		cmd = exec.Command(os.Args[0], "-test.run=TestHelperFakeMCPProcess")
+		cmd.Env = append(os.Environ(), "MCP_VCR_TEST_HELPER=1", "FAKE_MCP_MODE=sleep_grandchild")
+	} else if runtime.GOOS == "windows" {
 		cmd = exec.Command("powershell.exe", "-NoProfile", "-Command", "Start-Sleep -Seconds 60")
 	} else {
 		cmd = exec.Command("sleep", "60")

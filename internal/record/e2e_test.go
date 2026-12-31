@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -214,7 +215,7 @@ func TestProcessTreeCleanupGrandchild(t *testing.T) {
 		Quiet:         true,
 		Command:       cmd,
 		Env:           env,
-		ShutdownGrace: 300 * time.Millisecond,
+		ShutdownGrace: 2 * time.Second,
 		Stdin:         strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n"),
 		Stdout:        &bytes.Buffer{},
 	})
@@ -236,5 +237,39 @@ func TestProcessTreeCleanupGrandchild(t *testing.T) {
 
 	if processAlive(pid) {
 		t.Fatalf("grandchild process pid=%d is still alive after record exit (GOOS=%s)", pid, runtime.GOOS)
+	}
+}
+
+func TestRecordEarlyServerExitDoesNotHang(t *testing.T) {
+	dir := t.TempDir()
+	tapePath := filepath.Join(dir, "early_exit.jsonl")
+
+	// Open stdin pipe that intentionally never closes while server exits immediately.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	// Reuse helper binary with exit_early mode so it crashes immediately on startup.
+	cmd, env := helperCmd("exit_early")
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := record.Run(record.Options{
+			TapePath:      tapePath,
+			Quiet:         true,
+			Command:       cmd,
+			Env:           env,
+			ShutdownGrace: 200 * time.Millisecond,
+			Stdin:         pr,
+			Stdout:        &bytes.Buffer{},
+			Stderr:        &bytes.Buffer{},
+		})
+		done <- err
+	}()
+
+	select {
+	case <-done:
+		// Returned promptly instead of hanging on open stdin.
+	case <-time.After(3 * time.Second):
+		t.Fatalf("record.Run hung when server exited early while stdin remained open")
 	}
 }

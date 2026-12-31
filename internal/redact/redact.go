@@ -138,13 +138,16 @@ func (e *Engine) RedactString(s string) (string, []string) {
 	return out, matched
 }
 
-// RedactJSON recursively redacts string values inside a JSON payload while preserving valid JSON structure.
+// RedactJSON recursively redacts string values inside a JSON payload while preserving valid JSON structure
+// and 64-bit integer precision.
 func (e *Engine) RedactJSON(raw json.RawMessage) (json.RawMessage, bool, []string) {
 	if len(raw) == 0 {
 		return raw, false, nil
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		// Fall back to plain-string redaction if payload is not valid JSON.
 		out, rules := e.RedactString(string(raw))
 		if len(rules) == 0 {
